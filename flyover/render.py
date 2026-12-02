@@ -166,6 +166,35 @@ class Timeline:
         self.captions = []
         for s, st, d in zip(segs, self.starts, self.durs):
             self.captions += caption_chunks(s.text, st, d)
+        # ball flights: tee -> aim(s) -> pin, each launched as its segment starts talking
+        pts = [(hole.tee.x, hole.tee.y)] + list(plan.aims) + [(hole.pin.x, hole.pin.y)]
+        keys = [s.key for s in segs]
+        order = [k for k in ("target", "layup", "approach") if k in keys]
+        self.shots = []
+        for k, key in enumerate(order[: len(pts) - 1]):
+            a, b = pts[k], pts[k + 1]
+            if key == "approach":
+                a = pts[-2]
+            dist = math.dist(a, b)
+            st = self.starts[keys.index(key)] + 0.5
+            self.shots.append({"start": st, "dur": 1.6 + dist / 160.0, "a": a, "b": b, "dist": dist})
+        # slide the camera off to one side while a ball is in the air, so the arc reads in profile
+        side = 1.0
+        oc = [f for f in plan.hole.of("ocean", "water")]
+        if oc:
+            from .strategy import lateral_of
+            from shapely.geometry import Point as _P
+            lat_sum = sum(lateral_of(hole.path, _P(f.geom.representative_point()))[1] for f in oc)
+            side = -1.0 if lat_sum > 0 else 1.0  # stay over land, away from the water
+        lat = np.zeros(self.n)
+        ts = np.arange(self.n) / fps
+        for sh in self.shots:
+            lat[(ts > sh["start"] - 1.0) & (ts < sh["start"] + sh["dur"] + 1.2)] = 55.0 * side
+        lat = smooth(lat, fps * 0.7)
+        yaw = self.cams[:, 3]
+        self.cams[:, 0] += np.sin(yaw) * lat
+        self.cams[:, 1] += -np.cos(yaw) * lat
+        self.cams[:, 3] = yaw + np.arctan2(lat, 260.0)
 
     def segment_at(self, t):
         idx = 0
@@ -300,6 +329,61 @@ class FrameRenderer:
         d.polygon(poly, fill=fill)
         d.line(poly + [poly[0]], fill=outline, width=width)
 
+    def _tracer(self, d, shot, t):
+        """TV-style shot tracer: arc with a glowing trail, ground shadow, landing ring."""
+        el = t - shot["start"]
+        if el < 0:
+            return
+        p = min(1.0, el / shot["dur"])
+        u_end = 1 - (1 - p) ** 1.35  # fast off the club, hanging at the top
+        dist = shot["dist"]
+        apex = min(34.0, 0.11 * dist + 4)
+        us = np.linspace(0, u_end, 48)
+        f = us * (1 - us) ** 0.6
+        h = apex * f / 0.2926  # max of u*(1-u)^0.6
+        (ax, ay), (bx, by) = shot["a"], shot["b"]
+        xs, ys = ax + (bx - ax) * us, ay + (by - ay) * us
+        air = np.stack([xs, ys, h], 1)
+        gnd = np.stack([xs, ys, np.zeros_like(xs)], 1)
+        uv, z = self.cam.project(air)
+        guv, gz = self.cam.project(gnd)
+        fade = 1.0 if p < 1 else max(0.45, 1 - (el - shot["dur"]) / 2.5)
+        w = max(2, int(5 * self.s))
+
+        def runs(points, depth):
+            cur = []
+            for (u, v), zz in zip(points, depth):
+                if zz > 3 and -3000 < u < 5000 and -3000 < v < 6000:
+                    cur.append((float(u), float(v)))
+                elif len(cur) > 1:
+                    yield cur
+                    cur = []
+                else:
+                    cur = []
+            if len(cur) > 1:
+                yield cur
+
+        for r in runs(guv, gz):
+            d.line(r, fill=(0, 0, 0, int(70 * fade)), width=w)
+        for r in runs(uv, z):
+            d.line(r, fill=(255, 40, 40, int(110 * fade)), width=w * 3, joint="curve")
+            d.line(r, fill=(255, 90, 70, int(230 * fade)), width=int(w * 1.6), joint="curve")
+            d.line(r, fill=(255, 255, 255, int(255 * fade)), width=max(1, w // 2), joint="curve")
+        if p < 1 and z[-1] > 3:
+            bu, bv = uv[-1]
+            r = max(3, min(14, 2600 * self.s / z[-1]))
+            d.ellipse([bu - r * 2.2, bv - r * 2.2, bu + r * 2.2, bv + r * 2.2], fill=(255, 255, 255, 60))
+            d.ellipse([bu - r, bv - r, bu + r, bv + r], fill=(255, 255, 255, 255))
+        elif p >= 1:
+            k = min(1.0, (el - shot["dur"]) / 0.6)
+            rad = 3 + 10 * k
+            ang = np.linspace(0, 2 * np.pi, 32)
+            ring = np.stack([bx + rad * np.cos(ang), by + rad * np.sin(ang), np.zeros_like(ang)], 1)
+            ruv, rz = self.cam.project(ring)
+            if (rz > 3).all():
+                d.line([tuple(q) for q in ruv] + [tuple(ruv[0])], fill=(255, 255, 255, int(255 * (1 - k) * fade)),
+                       width=max(2, int(3 * self.s)))
+
     def _flag(self, d):
         pin = self.plan.hole.pin
         uv, zz = self.cam.project(np.array([[pin.x, pin.y, 0.0], [pin.x, pin.y, 9.0]]))
@@ -383,6 +467,8 @@ class FrameRenderer:
                     if prog * total >= seg_dist - 1:
                         self._ring(d, aim, 14, (255, 214, 0, 60), (255, 214, 0, 230), max(2, int(4 * self.s)))
             self._flag(d)
+            for shot in tl.shots:
+                self._tracer(d, shot, t)
             fade = min(1.0, max(0.0, (t - st) / 0.35))
             self._boxes = []
             for lab in seg.labels:
@@ -444,16 +530,23 @@ def build_audio(plan, voice: voicemod.Voice, workdir):
     return clips
 
 
-def mix_track(clips, tl: Timeline, path):
+def mix_track(clips, tl: Timeline, path, ambience=None):
     total = np.zeros(int(tl.total * voicemod.RATE) + voicemod.RATE, np.float32)
+    if ambience:
+        from .sfx import soundscape
+        bed = soundscape(tl.total, [(s["start"], s["dur"]) for s in tl.shots], ambience)
+        total[: len(bed)] += bed[: len(total)]
     for clip, st in zip(clips, tl.starts):
         i0 = int(st * voicemod.RATE)
         total[i0:i0 + len(clip)] += clip
+    peak = np.max(np.abs(total)) or 1.0
+    if peak > 29000:  # keep 1 dB of headroom instead of clipping
+        total *= 29000 / peak
     voicemod.write_wav(path, np.clip(total, -32768, 32767))
 
 
 def render_video(plan, out_path, fmt="vertical", fps=30, voice=None, music=None, music_volume=0.12,
-                 handle="", background=None, workers=None, imagery="auto", scale=1.0, log=print):
+                 handle="", background=None, workers=None, imagery="auto", scale=1.0, sfx=True, log=print):
     W, H = FORMATS[fmt]
     W, H = int(W * scale) // 2 * 2, int(H * scale) // 2 * 2
     voice = voice or voicemod.Voice()
@@ -463,7 +556,8 @@ def render_video(plan, out_path, fmt="vertical", fps=30, voice=None, music=None,
         durs = [max(len(c) / voicemod.RATE, 2.2 if k == 0 else 1.5) for k, c in enumerate(clips)]
         tl = Timeline(plan, durs, fps)
         wav = os.path.join(td, "voice.wav")
-        mix_track(clips, tl, wav)
+        ambience = "ocean" if plan.hole.of("ocean") else "links"
+        mix_track(clips, tl, wav, ambience if sfx else None)
 
         attribution = plan.hole.attribution
         if background:

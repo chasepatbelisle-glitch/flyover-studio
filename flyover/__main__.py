@@ -105,7 +105,8 @@ def cmd_build(a):
         for fmt in a.format:
             path = f"{base}_{fmt}.mp4"
             render_video(plan, path, fmt=fmt, fps=a.fps, voice=voice, music=a.music, handle=a.handle,
-                         background=a.background, imagery=a.imagery, scale=a.scale)
+                         background=a.background, imagery=a.imagery, scale=a.scale,
+                         sfx=not a.no_sfx)
             print(f"  ✓ {path}")
         thumbnail(plan, f"{base}_thumb.jpg", imagery=a.imagery)
         with open(f"{base}_post.txt", "w") as f:
@@ -147,6 +148,7 @@ def main(argv=None):
             s.add_argument("--background", help="use your own footage (e.g. a Google Earth Studio render)")
             s.add_argument("--handle", default="", help="your @handle, shown on screen")
             s.add_argument("--fps", type=int, default=30)
+            s.add_argument("--no-sfx", action="store_true", help="turn off ambience and shot sounds")
             s.add_argument("--scale", type=float, default=1.0, help="0.5 = fast half-res preview")
             s.add_argument("--out")
 

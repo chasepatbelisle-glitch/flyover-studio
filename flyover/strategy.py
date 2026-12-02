@@ -315,7 +315,7 @@ def build_plan(hole: Hole, player: Player = Player(), seed=None) -> Plan:
             t = "Off the tee: " + _list_words(phrases) + "."
         else:
             t = "Off the tee there's not much trouble, so this is a hole to be aggressive with your line."
-        segs.append(Segment("tee", t, -45, max(first_hz - 140, 20), (90, 72), (28, 30), labels))
+        segs.append(Segment("tee", t, -45, max(first_hz - 110, 70), (90, 72), (28, 30), labels))
 
         # ---- target
         max_carry = player.driver_carry
