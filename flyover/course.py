@@ -7,7 +7,7 @@ from shapely.validation import make_valid
 
 from .geo import LocalProjection, yd
 
-HAZARD_TYPES = ("bunker", "water", "woods", "oob")
+HAZARD_TYPES = ("bunker", "water", "ocean", "woods", "oob")
 
 
 @dataclass
@@ -45,7 +45,9 @@ class Hole:
     def pin(self) -> Point:
         g = self.green
         if g is not None:
-            # Flag sits a little short of the green's back edge along the line of play.
+            pins = [f.geom for f in self.features if f.kind == "pin" and g.geom.buffer(3).contains(f.geom)]
+            if pins:
+                return pins[0]
             return g.geom.centroid
         return Point(self.path.coords[-1])
 
@@ -65,11 +67,15 @@ class Hole:
 def _geom(kind, pts):
     if kind == "tree":
         return Point(pts[0]).buffer(5, quad_segs=4)
+    if kind == "pin":
+        return Point(pts[0])
     if len(pts) < 2:
         return None
     closed = len(pts) >= 4 and pts[0] == pts[-1]
     if kind == "cartpath":
         return LineString(pts).buffer(1.5)
+    if kind == "coastline":
+        return LineString(pts).buffer(-250, single_sided=True)
     if not closed:
         return None  # partial multipolygon ring; skip
     poly = Polygon(pts)
@@ -95,12 +101,12 @@ def load_hole(course: dict, number: int, margin_m: float = 220) -> Hole:
     feats = []
     for i, fr in enumerate(course["features"]):
         pts = [proj.to_xy(*p) for p in fr["coords"]]
-        if abs(pts[0][0]) > 5000 or abs(pts[0][1]) > 5000:
+        if all(abs(x) > 5000 or abs(y) > 5000 for x, y in pts):
             continue
         g = _geom(fr["type"], pts)
         if g is None or not g.intersects(area):
             continue
-        kind = "woods" if fr["type"] == "tree" else fr["type"]
+        kind = {"tree": "woods", "coastline": "ocean"}.get(fr["type"], fr["type"])
         feats.append(Feature(kind, g, i))
     par = raw.get("par")
     if not par:

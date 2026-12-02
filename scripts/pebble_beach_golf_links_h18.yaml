@@ -1,0 +1,21 @@
+title: How to play Hole 18 at Pebble Beach Golf Links (Par 5, 538 yds)
+note: Edit any 'text' below, then re-run build with --script pointing at this file.
+segments:
+- key: intro
+  text: Hole 18 at Pebble Beach Golf Links. Par 5, 538 yards. One decision on the tee changes everything
+    here.
+- key: tee
+  text: 'Off the tee: the ocean runs all the way down the left, bunkers down the right from 180 to 281
+    and a tree sits in the middle of the fairway at 261.'
+- key: target
+  text: 'The smart play: driver, about 230 yards, at the middle of the fairway. That keeps you off the
+    ocean side. That leaves roughly 295 in.'
+- key: layup
+  text: 'Second shot: don''t chase the green. Lay up to about 129 yards, a full wedge you trust, and keep
+    it on the center of the fairway.'
+- key: approach
+  text: Into the green, 129 yards. The green has trees and bunkers short, ocean and bunkers left and bunker
+    right. Missing left is the big number, so take it out of play. Long is the safe miss, so take the
+    extra club.
+- key: outro
+  text: Play the percentages, not the hero shot. Follow for the next hole.

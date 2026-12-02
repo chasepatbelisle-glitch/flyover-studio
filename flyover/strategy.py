@@ -10,10 +10,10 @@ from .course import Hole
 from .geo import m, yd
 
 # How much we hate finding each hazard (penalty strokes-ish) and the clearance we want from it.
-HAZARD_WEIGHT = {"water": 4.0, "oob": 4.0, "woods": 1.6, "bunker": 1.0}
-HAZARD_CLEAR_M = {"water": 32, "oob": 32, "woods": 22, "bunker": 18}
-NICE = {"water": "water", "oob": "out of bounds", "woods": "trees", "bunker": "bunker"}
-NICE_PL = {"water": "water", "oob": "out of bounds", "woods": "trees", "bunker": "bunkers"}
+HAZARD_WEIGHT = {"water": 4.0, "ocean": 4.0, "oob": 4.0, "woods": 1.6, "bunker": 1.0}
+HAZARD_CLEAR_M = {"water": 32, "ocean": 35, "oob": 32, "woods": 22, "bunker": 18}
+NICE = {"water": "water", "ocean": "ocean", "oob": "out of bounds", "woods": "trees", "bunker": "bunker"}
+NICE_PL = {"water": "water", "ocean": "ocean", "oob": "out of bounds", "woods": "trees", "bunker": "bunkers"}
 
 
 @dataclass
@@ -112,7 +112,7 @@ def analyze_hazards(hole: Hole, corridor_m=48):
     out = []
     tee = hole.tee
     green = hole.green
-    for f in hole.of("bunker", "water", "woods", "oob"):
+    for f in hole.of("bunker", "water", "ocean", "woods", "oob"):
         g = f.geom
         if g.is_empty or g.distance(hole.path) > corridor_m:
             continue
@@ -123,6 +123,26 @@ def analyze_hazards(hole: Hole, corridor_m=48):
             lat = 0.0
         reach = yd(tee.distance(g))
         carry = yd(max(tee.distance(Point(c)) for c in coords))
+        if f.kind == "ocean":
+            cross = hole.path.intersection(g)
+            pieces = [] if cross.is_empty else list(getattr(cross, "geoms", [cross]))
+            spans = sorted((min(hole.path.project(Point(c)) for c in pc.coords),
+                            max(hole.path.project(Point(c)) for c in pc.coords))
+                           for pc in pieces if hasattr(pc, "coords") and len(pc.coords) > 1)
+            if spans and spans[0][0] < m(120) and spans[0][1] > m(110):
+                carry = yd(spans[0][1])
+                lat = 0.0
+            else:
+                # side of the hole the sea lies on, sampled along the first 300 m
+                votes = 0.0
+                for d in range(30, int(min(hole.length_m, 300)), 30):
+                    cx, cy = point_at(hole.path, d)
+                    tx, ty = tangent(hole.path, d)
+                    nx, ny = ty, -tx
+                    r = g.distance(Point(cx + nx * 60, cy + ny * 60))
+                    lft = g.distance(Point(cx - nx * 60, cy - ny * 60))
+                    votes += lft - r
+                lat = -40.0 if votes < 0 else 40.0
         out.append(HazardInfo(f.kind, g, reach, carry, along, side_word(lat), lat))
     out.sort(key=lambda h: h.along)
     return out
@@ -186,6 +206,9 @@ def green_sides(hole, hazards, from_xy):
         if h.geom.distance(ref) > 20:
             continue
         c = h.geom.centroid
+        if h.kind in ("ocean", "water", "woods") or h.geom.area > 3000:
+            from shapely.ops import nearest_points
+            c = nearest_points(h.geom, pin)[0]
         vx, vy = c.x - pin.x, c.y - pin.y
         a, r = vx * fx + vy * fy, vx * rx + vy * ry
         if abs(a) > abs(r):
@@ -237,8 +260,8 @@ def build_plan(hole: Hole, player: Player = Player(), seed=None) -> Plan:
              f"Par {hole.par}, {hole.yards} yards. {rnd.choice(hooks)}")
     segs.append(Segment("intro", intro, -110, -45, (142, 90), (24, 28)))
 
-    tee_zone = [h for h in hz if m(110) < h.along < m(player.driver_carry + 60) and h.kind != "woods"
-                or (h.kind == "woods" and abs(h.lateral) < 30 and m(110) < h.along < m(player.driver_carry + 60))]
+    tee_zone = [h for h in hz if h.kind == "ocean" and h.reach < player.driver_carry + 40] + [h for h in hz if h.kind != "ocean" and ( m(110) < h.along < m(player.driver_carry + 60) and h.kind != "woods"
+                or (h.kind == "woods" and abs(h.lateral) < 30 and m(110) < h.along < m(player.driver_carry + 60)))]
 
     if hole.par == 3:
         sides = green_sides(hole, hz, (hole.tee.x, hole.tee.y))
@@ -248,25 +271,46 @@ def build_plan(hole: Hole, player: Player = Player(), seed=None) -> Plan:
         # ---- tee shot hazards
         labels, phrases = [], []
         groups = {}
-        for h in tee_zone:
+        oceans = [h for h in tee_zone if h.kind == "ocean"]
+        if oceans:
+            cross = [h for h in oceans if h.side == "center"]
+            sides = sorted({h.side for h in oceans if h.side != "center"})
+            bits = []
+            if cross:
+                bits.append(f"you have to carry the ocean, about {max(h.carry for h in cross)} yards")
+            if sides:
+                bits.append(f"the ocean runs all the way down the {' and '.join(sides)}")
+            phrases.append(", and ".join(bits) if len(bits) < 2 else f"{bits[0]}, and {bits[1]}")
+            big = max(oceans, key=lambda h: -h.reach)
+            c = big.geom.boundary.interpolate(big.geom.boundary.project(hole.tee))
+            labels.append({"text": f"Ocean  {max(h.carry for h in cross)} carry" if cross else "Ocean",
+                           "x": c.x, "y": c.y})
+        land = [h for h in tee_zone if h.kind != "ocean"]
+        for h in land:
             groups.setdefault((h.kind, h.side), []).append(h)
         for (kind, side), lst in list(groups.items())[:4]:
             reach, carry = min(h.reach for h in lst), max(h.carry for h in lst)
             word = NICE_PL[kind] if len(lst) > 1 else NICE[kind]
-            if kind == "woods":
+            if kind == "woods" and side == "center":
+                phrases.append(f"a tree sits in the middle of the fairway at {reach}")
+                lab = f"Tree  {reach}"
+            elif kind == "woods":
                 phrases.append(f"trees tighten the {side} side")
                 lab = f"Trees {side}"
             elif side == "center":
                 phrases.append(f"{word} {'cross' if len(lst) > 1 else 'crosses'} the fairway at {reach}, "
                                f"{carry} to carry")
                 lab = f"{NICE[kind].title()}  {reach} / {carry}"
+            elif len(lst) > 1 and carry - reach > 40:
+                phrases.append(f"{word} down the {side} from {reach} to {carry}")
+                lab = f"{NICE_PL[kind].title()} {side}  {reach}–{carry}"
             else:
                 phrases.append(f"{word} {side} at {reach}, {carry} to carry")
                 lab = f"{NICE[kind].title()} {side}  {reach} / {carry}"
             big = max(lst, key=lambda h: h.geom.area)
             c = big.geom.representative_point()
             labels.append({"text": lab, "x": c.x, "y": c.y})
-        first_hz = tee_zone[0].along if tee_zone else m(180)
+        first_hz = land[0].along if land else m(180)
         if phrases:
             t = "Off the tee: " + _list_words(phrases) + "."
         else:
@@ -288,12 +332,15 @@ def build_plan(hole: Hole, player: Player = Player(), seed=None) -> Plan:
                     f"the {'left' if lat < 0 else 'right'}{'-center' if abs(lat) < 14 else ' side'}")
         left = yd(Point(pt).distance(pin))
         why = ""
-        danger = [h for h in tee_zone if h.reach <= player.driver_carry + 20 and h.kind != "woods"]
+        danger = [h for h in tee_zone if h.reach <= player.driver_carry + 20 and h.kind != "woods"
+                  and not (h.kind == "ocean" and h.side == "center")]
         if carry < player.driver_carry - 10 and danger:
             d0 = danger[0]
             why = f" Driver brings the {NICE[d0.kind]} into play. "
         elif danger:
             why = f" That keeps you away from the {NICE[danger[0].kind]}. "
+            if danger[0].kind == "ocean":
+                why = " That keeps you off the ocean side. "
         else:
             why = " "
         t = (f"The smart play: {club}"
@@ -321,12 +368,12 @@ def build_plan(hole: Hole, player: Player = Player(), seed=None) -> Plan:
                     where = "crosses the fairway" if h0.side == "center" else f"sits {h0.side}"
                     warn = f"{NICE[h0.kind].title()} {where} up ahead, so this is a position shot. "
                     del to_front
-                spot = {"left": "the left side", "right": "the right side"}.get(side_word(llat, 4), "the middle")
+                spot = {"left": "on the left side", "right": "on the right side"}.get(side_word(llat, 4), "in the middle of the fairway")
                 if rem <= player.wedge + 30:
                     t = (f"Second shot: don't chase the green. {warn}Lay up to about {rem} yards, "
-                         f"a full wedge you trust, and keep it in {spot} of the fairway.")
+                         f"a full wedge you trust, and keep it {spot}.")
                 else:
-                    t = (f"Second shot: don't chase the green. {warn}Stay short of it and keep it in {spot} "
+                    t = (f"Second shot: don't chase the green. {warn}Stay short of it and keep it on {spot} "
                          f"of the fairway. A longer third from {rem} beats a penalty drop.")
                 segs.append(Segment("layup", t, segs[-1].cam_to, max(lalong - 140, segs[-1].cam_to + 30),
                                     (78, 75), (32, 34),
@@ -376,6 +423,12 @@ def _green_segments(hole, sides, from_xy, dist_yd, rnd, cam_from, intro_word="In
         else:
             t += "Aim for the fat part of the green and be happy with any putt."
     pin = hole.pin
+    seen, uniq = set(), []
+    for lab in sorted(labels, key=lambda l: Point(l["x"], l["y"]).distance(pin)):
+        if lab["text"] not in seen:
+            seen.add(lab["text"])
+            uniq.append(lab)
+    labels = uniq[:3]
     labels.append({"text": f"Pin  {dist_yd}", "x": pin.x, "y": pin.y})
     return [Segment("approach", t, cam_from, max(pin_along - 120, cam_from + 20), (75, 67), (32, 36), labels,
                     show_plan=True)]

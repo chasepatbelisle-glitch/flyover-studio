@@ -121,7 +121,7 @@ class Texture:
         img = img * (1 - gm) + tint(COL["green"], 0.06, 0.03) * (1 + 0.035 * gstr) * gm
 
         # water: depth gradient from edge
-        water = feats("water")
+        water = feats("water") + feats("ocean")
         if water:
             wm = self._mask(water, blur=1.2)
             deep = self._mask(water, blur=10 * ppm / 4)
