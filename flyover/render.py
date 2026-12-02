@@ -3,6 +3,7 @@ import math
 import multiprocessing as mp
 import os
 import subprocess
+import sys
 import tempfile
 
 import numpy as np
@@ -286,9 +287,24 @@ class FrameRenderer:
         return v_top
 
     # ---- helpers
+    def hz(self, x, y):
+        """Ground height under (x, y). Flat for the 2D renderer; real terrain in the 3D one."""
+        return np.zeros_like(np.asarray(x, float))
+
     def proj(self, pts, z=0.0):
         arr = np.array([[x, y, z] for x, y in pts], float)
+        arr[:, 2] += self.hz(arr[:, 0], arr[:, 1])
         return self.cam.project(arr)
+
+    def lift(self, tl):
+        """Per-frame camera height offset so it flies over the terrain, smoothed."""
+        if getattr(self, "_lift", None) is None or len(self._lift) != len(tl.cams):
+            if not hasattr(self, "terrain"):
+                self._lift = np.zeros(len(tl.cams))
+            else:
+                raw = np.array([max(self.terrain.max_around(x, y, 60), 0.0) for x, y in tl.cams[:, :2]])
+                self._lift = smooth(raw, tl.fps * 1.0)
+        return self._lift
 
     def _polyline(self, d, pts, width, fill, progress=1.0):
         pts = np.array(pts, float)
@@ -343,8 +359,10 @@ class FrameRenderer:
         h = apex * f / 0.2926  # max of u*(1-u)^0.6
         (ax, ay), (bx, by) = shot["a"], shot["b"]
         xs, ys = ax + (bx - ax) * us, ay + (by - ay) * us
-        air = np.stack([xs, ys, h], 1)
-        gnd = np.stack([xs, ys, np.zeros_like(xs)], 1)
+        gz0 = self.hz(xs, ys)
+        za, zb = float(self.hz(ax, ay)), float(self.hz(bx, by))
+        air = np.stack([xs, ys, za + (zb - za) * us + h], 1)
+        gnd = np.stack([xs, ys, gz0 + 0.3], 1)
         uv, z = self.cam.project(air)
         guv, gz = self.cam.project(gnd)
         fade = 1.0 if p < 1 else max(0.45, 1 - (el - shot["dur"]) / 2.5)
@@ -378,7 +396,7 @@ class FrameRenderer:
             k = min(1.0, (el - shot["dur"]) / 0.6)
             rad = 3 + 10 * k
             ang = np.linspace(0, 2 * np.pi, 32)
-            ring = np.stack([bx + rad * np.cos(ang), by + rad * np.sin(ang), np.zeros_like(ang)], 1)
+            ring = np.stack([bx + rad * np.cos(ang), by + rad * np.sin(ang), np.full_like(ang, zb + 0.3)], 1)
             ruv, rz = self.cam.project(ring)
             if (rz > 3).all():
                 d.line([tuple(q) for q in ruv] + [tuple(ruv[0])], fill=(255, 255, 255, int(255 * (1 - k) * fade)),
@@ -386,7 +404,8 @@ class FrameRenderer:
 
     def _flag(self, d):
         pin = self.plan.hole.pin
-        uv, zz = self.cam.project(np.array([[pin.x, pin.y, 0.0], [pin.x, pin.y, 9.0]]))
+        g = float(self.hz(pin.x, pin.y))
+        uv, zz = self.cam.project(np.array([[pin.x, pin.y, g], [pin.x, pin.y, g + 9.0]]))
         if (zz < 2).any():
             return
         (u0, v0), (u1, v1) = uv
@@ -440,7 +459,7 @@ class FrameRenderer:
     def render(self, i, tl: Timeline, bg_frame=None):
         t = i / tl.fps
         x, y, z, yaw, pitch = tl.cams[i]
-        self.cam.set(x, y, z, yaw, pitch)
+        self.cam.set(x, y, z + self.lift(tl)[i], yaw, pitch)
         if bg_frame is not None:
             img = bg_frame.copy()
         else:
@@ -546,7 +565,8 @@ def mix_track(clips, tl: Timeline, path, ambience=None):
 
 
 def render_video(plan, out_path, fmt="vertical", fps=30, voice=None, music=None, music_volume=0.12,
-                 handle="", background=None, workers=None, imagery="auto", scale=1.0, sfx=True, log=print):
+                 handle="", background=None, workers=None, imagery="auto", scale=1.0, sfx=True, terrain="auto",
+                 log=print):
     W, H = FORMATS[fmt]
     W, H = int(W * scale) // 2 * 2, int(H * scale) // 2 * 2
     voice = voice or voicemod.Voice()
@@ -568,8 +588,34 @@ def render_video(plan, out_path, fmt="vertical", fps=30, voice=None, music=None,
             tex = make_texture(plan.hole, imagery, log=log)
             if tex.source_credit:
                 attribution = f"{tex.source_credit} · Map data {plan.hole.attribution}"
+        gl = False
         if background:
             fr = _bg_renderer(plan, W, H, handle, attribution)
+        elif terrain != "off" and getattr(tex, "source_credit", ""):
+            try:
+                from .render3d import GLRenderer, detect_trees
+                from .terrain import Terrain
+                maxx = tex.minx + tex.image.width / tex.ppm
+                miny = tex.maxy - tex.image.height / tex.ppm
+                log("  3D terrain: loading elevation + trees...")
+                ter = Terrain(plan.hole, tex.minx, miny, maxx, tex.maxy, log=log)
+                trees = detect_trees(tex, plan.hole)
+                fr = GLRenderer(plan, tex, W, H, terrain=ter, trees=trees, handle=handle,
+                                attribution=attribution.replace("Imagery:", "Imagery & elevation:")
+                                if ter.source == "USGS 3DEP" else attribution + " · Elevation: AWS Terrain Tiles")
+                # check OpenGL works in a throwaway process: never create a GL context before forking workers
+                chk = subprocess.run([sys.executable, "-c", "import moderngl\ntry:\n moderngl.create_standalone_context("
+                                      "backend='egl')\nexcept Exception:\n moderngl.create_standalone_context()"],
+                                     capture_output=True, timeout=60)
+                if chk.returncode != 0:
+                    raise RuntimeError(chk.stderr.decode()[-200:])
+                gl = True
+                log(f"  3D terrain from {ter.source}, {len(trees)} trees")
+            except Exception as e:  # noqa: BLE001
+                if terrain == "on":
+                    raise
+                log(f"  3D unavailable ({e}); rendering flat")
+                fr = FrameRenderer(plan, tex, W, H, handle=handle, attribution=attribution)
         else:
             fr = FrameRenderer(plan, tex, W, H, handle=handle, attribution=attribution)
 
@@ -600,6 +646,8 @@ def render_video(plan, out_path, fmt="vertical", fps=30, voice=None, music=None,
             reader.kill()
         else:
             workers = workers or max(1, min(8, (os.cpu_count() or 2)))
+            if gl:
+                workers = max(1, min(workers, (os.cpu_count() or 2) // 2))
             ctx = mp.get_context("fork") if hasattr(os, "fork") else None
             if ctx and workers > 1:
                 with ctx.Pool(workers, initializer=_init_worker, initargs=({"fr": fr, "tl": tl},)) as pool:

@@ -106,12 +106,34 @@ def cmd_build(a):
             path = f"{base}_{fmt}.mp4"
             render_video(plan, path, fmt=fmt, fps=a.fps, voice=voice, music=a.music, handle=a.handle,
                          background=a.background, imagery=a.imagery, scale=a.scale,
-                         sfx=not a.no_sfx)
+                         sfx=not a.no_sfx, terrain=a.terrain)
             print(f"  ✓ {path}")
         thumbnail(plan, f"{base}_thumb.jpg", imagery=a.imagery)
         with open(f"{base}_post.txt", "w") as f:
             f.write(posting_copy(plan, a.handle))
         print(f"  ✓ {base}_thumb.jpg, {base}_post.txt")
+
+
+def cmd_make(a):
+    """Course name + hole(s) -> finished videos. Fetches and plans only when needed."""
+    path = os.path.join(ROOT, "courses", slug(a.name) + ".json")
+    if not os.path.exists(path):
+        hits = [f for f in os.listdir(os.path.join(ROOT, "courses")) if f.startswith(slug(a.name)[:12])]
+        if hits:
+            path = os.path.join(ROOT, "courses", hits[0])
+        else:
+            print("Downloading course layout from OpenStreetMap...")
+            course = osm.fetch_course(name=a.name)
+            path = os.path.join(ROOT, "courses", slug(course["name"]) + ".json")
+            osm.save(course, path)
+            print(f"Saved {course['name']}: {len(course['holes'])} holes -> {path}")
+    a.course = path
+    a.force = False
+    cmd_plan(a)
+    if a.review:
+        print("\nReview/edit the script(s) above, then run the same command without --review to render.")
+        return
+    cmd_build(a)
 
 
 def main(argv=None):
@@ -128,15 +150,19 @@ def main(argv=None):
     h.add_argument("course")
     h.set_defaults(fn=cmd_holes)
 
-    for name, fn in (("plan", cmd_plan), ("build", cmd_build)):
-        s = sub.add_parser(name)
-        s.add_argument("course")
+    for name, fn in (("plan", cmd_plan), ("build", cmd_build), ("make", cmd_make)):
+        s = sub.add_parser(name, help={"make": "course name + hole -> finished video (fetch, plan, build)"}.get(name))
+        if name == "make":
+            s.add_argument("name", help='e.g. "Pebble Beach Golf Links"')
+            s.add_argument("--review", action="store_true", help="stop after writing the script so you can edit it")
+        else:
+            s.add_argument("course")
         s.add_argument("--hole", default="1", help="number, list (1,2,3) or 'all'")
         s.add_argument("--driver", type=int, default=230, help="your audience's driver carry in yards")
         s.set_defaults(fn=fn)
         if name == "plan":
             s.add_argument("--force", action="store_true")
-        else:
+        if name != "plan":
             s.add_argument("--format", nargs="+", default=["vertical"], choices=["vertical", "horizontal", "square"])
             s.add_argument("--imagery", default="auto", choices=["auto", "usgs", "painted"],
                            help="auto = real USGS aerial photo (US courses), else painted map")
@@ -148,6 +174,8 @@ def main(argv=None):
             s.add_argument("--background", help="use your own footage (e.g. a Google Earth Studio render)")
             s.add_argument("--handle", default="", help="your @handle, shown on screen")
             s.add_argument("--fps", type=int, default=30)
+            s.add_argument("--terrain", default="auto", choices=["auto", "on", "off"],
+                           help="3D terrain + trees from real elevation (auto = when aerial photo is used)")
             s.add_argument("--no-sfx", action="store_true", help="turn off ambience and shot sounds")
             s.add_argument("--scale", type=float, default=1.0, help="0.5 = fast half-res preview")
             s.add_argument("--out")

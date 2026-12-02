@@ -40,6 +40,15 @@ Without a Piper voice the tool falls back to espeak (robotic, fine for drafts) o
 
 ## 2. Make a video for a real course
 
+**The one-liner:** give it a course and a hole.
+
+```bash
+python -m flyover make "Pebble Beach Golf Links" --hole 18 --review   # writes the script, you check it
+python -m flyover make "Pebble Beach Golf Links" --hole 18 --handle @yourchannel   # renders it
+```
+
+The same steps, one at a time:
+
 ```bash
 # 1) Download the course layout from OpenStreetMap
 python -m flyover fetch "TPC Sawgrass"
@@ -68,6 +77,8 @@ Useful options:
 | `--imagery painted` | Stylized map instead of the aerial photo (for courses outside the US) |
 | `--background earth.mp4` | Put the voice, captions and callouts over your own Google Earth Studio flyover |
 | `--scale 0.5` | Fast half-resolution preview |
+| `--terrain off` | Skip 3D terrain and use the faster flat renderer |
+| `--no-sfx` | No ambience or shot sounds |
 | `--voice voices/x.onnx` | Choose a specific Piper voice |
 
 Try it offline with the fictional demo course: `python -m flyover build courses/sample_links.json --hole 1`
@@ -78,6 +89,9 @@ Try it offline with the fictional demo course: `python -m flyover build courses/
   "Map data © OpenStreetMap contributors" on screen, and the posting text includes it too. Keep it.
 * **Aerial photos: USGS NAIP** (National Agriculture Imagery Program). This is a US Government work in the
   **public domain**. It covers the continental US. For courses elsewhere, use `--imagery painted`.
+* **Elevation: USGS 3DEP** (public domain), with **AWS Terrain Tiles** (open data) as the fallback.
+  Used for the real 3D terrain, plus trees placed from the photo and from OpenStreetMap.
+* **Sound:** ambience, swing and landing sounds are synthesized in code, so there's nothing to license.
 * **Voice: Piper** (open source, offline). Voices are free to use; check each voice's model card
   (most are CC-BY or MIT-style).
 
@@ -106,7 +120,10 @@ Google requires visible "Google Earth" attribution on Earth Studio footage. If t
 flyover/osm.py        real course download (Nominatim + Overpass)
 flyover/strategy.py   hazard measurement, target selection, script writing
 flyover/texture.py    USGS aerial photo / painted map ground textures
-flyover/render.py     3D camera, overlays, captions, ffmpeg encode, thumbnails
+flyover/terrain.py    real elevation (USGS 3DEP / AWS Terrain Tiles)
+flyover/render3d.py   OpenGL terrain + 3D trees renderer
+flyover/render.py     camera, tracer, overlays, captions, ffmpeg encode, thumbnails
+flyover/sfx.py        generated ambience and shot sounds
 flyover/voice.py      Piper / espeak / silent narration
 flyover/posting.py    per-platform titles, captions, hashtags
 docs/PLAYBOOK.md      channel growth plan: niches, posting schedule, monetization

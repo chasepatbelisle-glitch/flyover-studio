@@ -1,0 +1,12 @@
+title: How to play Hole 17 at Pebble Beach Golf Links (Par 3, 178 yds)
+note: Edit any 'text' below, then re-run build with --script pointing at this file.
+segments:
+- key: intro
+  text: Hole 17 at Pebble Beach Golf Links. Par 3, 178 yards. Here's how to play it without making a big
+    number.
+- key: approach
+  text: From the tee, 178 yards. The green has bunker short, bunkers long, bunker left and bunkers right.
+    Missing long is the big number, so take it out of play. Aim for the fat part of the green and be happy
+    with any putt.
+- key: outro
+  text: Smart targets, fewer big numbers. Follow for more course strategy.
